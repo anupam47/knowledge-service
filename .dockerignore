@@ -1,0 +1,14 @@
+node_modules
+dist
+coverage
+.git
+.github
+.env*
+**/.env*
+.npmrc
+**/.npmrc
+**/.DS_Store
+**/*.pem
+**/*.key
+**/*.log
+KnowledgeService.md
