@@ -12,3 +12,5 @@ coverage
 **/*.key
 **/*.log
 KnowledgeService.md
+
+.knowledge-snapshots/

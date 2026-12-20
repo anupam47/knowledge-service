@@ -16,7 +16,11 @@
     "test:coverage": "vitest run --coverage",
     "smoke:compiled": "tsx scripts/smoke-compiled.ts",
     "db:migrate": "tsx scripts/migrate.ts",
-    "test:migrations": "tsx scripts/verify-migrations.ts"
+    "test:migrations": "tsx scripts/verify-migrations.ts",
+    "test:catalog-ingestion": "node --env-file=.env.development --import tsx scripts/verify-catalog-ingestion.ts",
+    "catalog:sync": "node --env-file=.env.development --import tsx scripts/catalog-sync.ts",
+    "test:catalog-jobs": "node --env-file=.env.development --import tsx scripts/verify-catalog-sync-jobs.ts",
+    "test:catalog-sync": "node --env-file=.env.development --import tsx scripts/verify-catalog-sync.ts"
   },
   "keywords": [],
   "author": "",
