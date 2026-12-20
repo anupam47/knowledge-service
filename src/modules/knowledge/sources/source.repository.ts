@@ -137,6 +137,22 @@ export class SourceRepository {
     return row ? toKnowledgeSource(row) : null;
   }
 
+  async findByIdForUpdate(id: string): Promise<KnowledgeSource | null> {
+    const result = await this.executor.query<SourceRow>(
+      `
+        SELECT ${SOURCE_COLUMNS}
+        FROM knowledge.sources
+        WHERE id = $1
+        FOR UPDATE
+      `,
+      [id],
+    );
+
+    const row = result.rows[0];
+
+    return row ? toKnowledgeSource(row) : null;
+  }
+
   async findById(id: string): Promise<KnowledgeSource | null> {
     const result = await this.executor.query<SourceRow>(
       `

@@ -20,7 +20,9 @@
     "test:catalog-ingestion": "node --env-file=.env.development --import tsx scripts/verify-catalog-ingestion.ts",
     "catalog:sync": "node --env-file=.env.development --import tsx scripts/catalog-sync.ts",
     "test:catalog-jobs": "node --env-file=.env.development --import tsx scripts/verify-catalog-sync-jobs.ts",
-    "test:catalog-sync": "node --env-file=.env.development --import tsx scripts/verify-catalog-sync.ts"
+    "test:catalog-sync": "node --env-file=.env.development --import tsx scripts/verify-catalog-sync.ts",
+    "test:chunk-persistence": "node --env-file=.env.development --import tsx scripts/verify-chunk-persistence.ts",
+    "chunks:process": "node --env-file=.env.development --import tsx scripts/process-document-chunks.ts"
   },
   "keywords": [],
   "author": "",

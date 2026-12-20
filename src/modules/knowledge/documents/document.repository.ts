@@ -63,6 +63,22 @@ export class DocumentRepository {
     return toKnowledgeDocument(row);
   }
 
+  async findByIdForUpdate(id: string): Promise<KnowledgeDocument | null> {
+    const result = await this.executor.query<DocumentRow>(
+      `
+        SELECT ${DOCUMENT_COLUMNS}
+        FROM knowledge.documents
+        WHERE id = $1
+        FOR UPDATE
+      `,
+      [id],
+    );
+
+    const row = result.rows[0];
+
+    return row ? toKnowledgeDocument(row) : null;
+  }
+
   async findById(id: string): Promise<KnowledgeDocument | null> {
     const result = await this.executor.query<DocumentRow>(
       `
