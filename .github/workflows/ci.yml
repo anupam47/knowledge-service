@@ -178,6 +178,8 @@ jobs:
 
           node --import tsx scripts/verify-catalog-sync.ts
 
+          node --import tsx scripts/verify-chunk-persistence.ts
+
       - name: Build production output
         run: npm run build
 
