@@ -1,5 +1,7 @@
 import type { PostgresQueryExecutor } from '../../../integrations/postgres/postgres.transaction.js';
 
+import { AppError } from '../../../shared/errors/app-error.js';
+
 import { toKnowledgeSource } from './source.mapper.js';
 
 import type {
@@ -23,6 +25,53 @@ const SOURCE_COLUMNS = `
 
 export class SourceRepository {
   constructor(private readonly executor: PostgresQueryExecutor) {}
+
+  /**
+   * Must be called inside a PostgreSQL transaction.
+   * Ensure the source exists and lock its row until transaction completion.
+   */
+  async lockForIngestion(input: SourceUpsertInput): Promise<KnowledgeSource> {
+    await this.executor.query(
+      `
+        INSERT INTO knowledge.sources (
+          source_system,
+          entity_type,
+          external_id,
+          status,
+          source_updated_at
+        )
+        VALUES ($1, $2, $3, $4, $5)
+
+        ON CONFLICT (
+          source_system,
+          entity_type,
+          external_id
+        )
+        DO NOTHING
+      `,
+      [input.sourceSystem, input.entityType, input.externalId, input.status, input.sourceUpdatedAt],
+    );
+
+    const result = await this.executor.query<SourceRow>(
+      `
+        SELECT ${SOURCE_COLUMNS}
+        FROM knowledge.sources
+        WHERE source_system = $1
+          AND entity_type = $2
+          AND external_id = $3
+        FOR UPDATE
+      `,
+      [input.sourceSystem, input.entityType, input.externalId],
+    );
+
+    const row = result.rows[0];
+
+    if (!row) {
+      throw new AppError('DATABASE_WRITE_FAILED', 500, 'Knowledge source could not be locked');
+    }
+
+    return toKnowledgeSource(row);
+  }
 
   async upsert(input: SourceUpsertInput): Promise<KnowledgeSource | null> {
     const result = await this.executor.query<SourceRow>(

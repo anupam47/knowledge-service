@@ -159,6 +159,25 @@ jobs:
 
         run: npm run test:migrations
 
+      - name: Verify catalogue ingestion against real PostgreSQL
+        env:
+          NODE_ENV: test
+          CATALOG_VERIFICATION_USE_ENV: 'true'
+          DATABASE_SSL_MODE: disable
+          TAANS_CATALOG_BASE_URL: http://127.0.0.1:3000/api/v1
+          LOG_LEVEL: silent
+
+        run: |
+          set -euo pipefail
+
+          export DATABASE_URL="postgresql://knowledge_app:${KNOWLEDGE_APP_PASSWORD}@127.0.0.1:5433/knowledge_service_ci"
+
+          node --import tsx scripts/verify-catalog-ingestion.ts
+
+          node --import tsx scripts/verify-catalog-sync-jobs.ts
+
+          node --import tsx scripts/verify-catalog-sync.ts
+
       - name: Build production output
         run: npm run build
 
