@@ -12,7 +12,7 @@ import { RuntimeState } from '../../src/shared/runtime-state.js';
 
 const env = parseEnv({ NODE_ENV: 'test' });
 const runtime = new RuntimeState();
-const app = createApp(env, runtime, '1.0.0');
+const app = createApp(env, runtime, '1.0.0', undefined, { check: () => Promise.resolve(true) });
 
 beforeEach(() => {
   runtime.markNotAcceptingTraffic();
@@ -42,7 +42,7 @@ describe('HTTP application foundation', () => {
       success: false,
       service: 'knowledge-service',
       status: 'not_ready',
-      checks: { http: 'not_accepting_traffic' },
+      checks: { http: 'not_accepting_traffic', postgresql: 'not_checked' },
     });
   });
 
@@ -56,7 +56,7 @@ describe('HTTP application foundation', () => {
       success: true,
       service: 'knowledge-service',
       status: 'ready',
-      checks: { http: 'accepting_traffic' },
+      checks: { http: 'accepting_traffic', postgresql: 'connected' },
     });
   });
 
