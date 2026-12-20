@@ -11,7 +11,15 @@ describe('environment configuration', () => {
       LOG_LEVEL: 'info',
       CLIENT_ORIGIN: 'http://localhost:8379',
       AUTH_SERVICE_BASE_URL: 'http://localhost:3000/api/v1',
-      TAANS_CATALOG_BASE_URL: 'https://taans.onrender.com/api/v1',
+      AUTH_SERVICE_TIMEOUT_MS: 5000,
+      AUTH_SERVICE_MAX_IN_FLIGHT: 16,
+      TAANS_CATALOG_BASE_URL: 'http://localhost:3000/api/v1',
+      TAANS_CATALOG_TIMEOUT_MS: 10000,
+      TAANS_CATALOG_PAGE_SIZE: 20,
+      TAANS_CATALOG_MAX_PAGES: 100,
+      TAANS_CATALOG_MAX_PRODUCTS: 2000,
+      TAANS_CATALOG_SCAN_TIMEOUT_MS: 120000,
+      TAANS_CATALOG_MAX_SNAPSHOT_BYTES: 16777216,
       RELEASE_COMMIT: null,
     });
   });

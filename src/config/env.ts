@@ -38,7 +38,20 @@ const rawEnvSchema = z
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional(),
     CLIENT_ORIGIN: originSchema.optional(),
     AUTH_SERVICE_BASE_URL: apiBaseUrlSchema.optional(),
+    AUTH_SERVICE_TIMEOUT_MS: z.coerce.number().int().min(100).max(30000).default(5000),
+    AUTH_SERVICE_MAX_IN_FLIGHT: z.coerce.number().int().min(1).max(128).default(16),
     TAANS_CATALOG_BASE_URL: apiBaseUrlSchema.optional(),
+    TAANS_CATALOG_TIMEOUT_MS: z.coerce.number().int().min(100).max(30000).default(10000),
+    TAANS_CATALOG_PAGE_SIZE: z.coerce.number().int().min(1).max(100).default(20),
+    TAANS_CATALOG_MAX_PAGES: z.coerce.number().int().min(1).max(1000).default(100),
+    TAANS_CATALOG_MAX_PRODUCTS: z.coerce.number().int().min(1).max(10000).default(2000),
+    TAANS_CATALOG_SCAN_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(120000),
+    TAANS_CATALOG_MAX_SNAPSHOT_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1024)
+      .max(67108864)
+      .default(16777216),
     RELEASE_COMMIT: z
       .string()
       .regex(/^[a-fA-F0-9]{40}$/u)
@@ -92,7 +105,15 @@ export function parseEnv(input: Record<string, string | undefined>) {
     LOG_LEVEL: value.LOG_LEVEL ?? (value.NODE_ENV === 'test' ? 'silent' : 'info'),
     CLIENT_ORIGIN: value.CLIENT_ORIGIN ?? 'http://localhost:8379',
     AUTH_SERVICE_BASE_URL: value.AUTH_SERVICE_BASE_URL ?? 'http://localhost:3000/api/v1',
-    TAANS_CATALOG_BASE_URL: value.TAANS_CATALOG_BASE_URL ?? 'https://taans.onrender.com/api/v1',
+    AUTH_SERVICE_TIMEOUT_MS: value.AUTH_SERVICE_TIMEOUT_MS,
+    AUTH_SERVICE_MAX_IN_FLIGHT: value.AUTH_SERVICE_MAX_IN_FLIGHT,
+    TAANS_CATALOG_BASE_URL: value.TAANS_CATALOG_BASE_URL ?? 'http://localhost:3000/api/v1',
+    TAANS_CATALOG_TIMEOUT_MS: value.TAANS_CATALOG_TIMEOUT_MS,
+    TAANS_CATALOG_PAGE_SIZE: value.TAANS_CATALOG_PAGE_SIZE,
+    TAANS_CATALOG_MAX_PAGES: value.TAANS_CATALOG_MAX_PAGES,
+    TAANS_CATALOG_MAX_PRODUCTS: value.TAANS_CATALOG_MAX_PRODUCTS,
+    TAANS_CATALOG_SCAN_TIMEOUT_MS: value.TAANS_CATALOG_SCAN_TIMEOUT_MS,
+    TAANS_CATALOG_MAX_SNAPSHOT_BYTES: value.TAANS_CATALOG_MAX_SNAPSHOT_BYTES,
     RELEASE_COMMIT: value.RELEASE_COMMIT ?? null,
   };
 }
