@@ -10,7 +10,9 @@ import { createErrorHandler } from '../../src/shared/middlewares/error-handler.m
 import { RuntimeState } from '../../src/shared/runtime-state.js';
 
 const env = parseEnv({ NODE_ENV: 'test' });
-const app = createApp(env, new RuntimeState(), '1.0.0');
+const app = createApp(env, new RuntimeState(), '1.0.0', undefined, {
+  check: () => Promise.resolve(true),
+});
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 function createLogCapture() {
@@ -137,7 +139,9 @@ describe('HTTP security middleware', () => {
 describe('structured safe logging', () => {
   it('records one completion with the same correlation ID and a route template', async () => {
     const capture = createLogCapture();
-    const loggedApp = createApp(env, new RuntimeState(), '1.0.0', capture.logger);
+    const loggedApp = createApp(env, new RuntimeState(), '1.0.0', capture.logger, {
+      check: () => Promise.resolve(true),
+    });
     const response = await request(loggedApp).get('/health?token=private-query');
 
     expect(capture.records()).toHaveLength(1);
@@ -157,7 +161,9 @@ describe('structured safe logging', () => {
 
   it('omits authorization, cookies, concrete paths, query strings and request bodies', async () => {
     const capture = createLogCapture();
-    const loggedApp = createApp(env, new RuntimeState(), '1.0.0', capture.logger);
+    const loggedApp = createApp(env, new RuntimeState(), '1.0.0', capture.logger, {
+      check: () => Promise.resolve(true),
+    });
 
     const response = await request(loggedApp)
       .post('/private-path?token=private-query')
@@ -188,7 +194,9 @@ describe('structured safe logging', () => {
 
   it('logs malformed JSON without leaking parser details or raw body', async () => {
     const capture = createLogCapture();
-    const loggedApp = createApp(env, new RuntimeState(), '1.0.0', capture.logger);
+    const loggedApp = createApp(env, new RuntimeState(), '1.0.0', capture.logger, {
+      check: () => Promise.resolve(true),
+    });
 
     const response = await request(loggedApp)
       .post('/unknown')

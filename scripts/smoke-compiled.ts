@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 
 import { readServiceVersion } from '../src/config/version.js';
+import { parsePostgresEnv } from '../src/config/postgres-env.js';
 
 const FRONTEND_ORIGIN = 'http://localhost:8379';
 const STARTUP_TIMEOUT_MS = 20000;
@@ -88,7 +89,21 @@ async function main(): Promise<void> {
   const baseUrl = `http://127.0.0.1:${port}`;
   const version = readServiceVersion();
 
-  // Use only synthetic local URLs and never read the user's .env files.
+  const postgres = parsePostgresEnv(
+    {
+      DATABASE_URL: process.env.SMOKE_DATABASE_URL,
+      DATABASE_SSL_MODE: 'disable',
+    },
+    'test',
+  );
+
+  const databaseUrl = new URL(postgres.DATABASE_URL);
+
+  if (databaseUrl.hostname !== '127.0.0.1' && databaseUrl.hostname !== 'localhost') {
+    throw new Error('Smoke tests require a local PostgreSQL instance');
+  }
+
+  // Use explicitly supplied local database configuration; never load environment files here.
   // CI supplies its real commit SHA; local runs do not invent deployment metadata.
   const commit = process.env.GITHUB_SHA;
   if (commit !== undefined && !/^[a-fA-F0-9]{40}$/u.test(commit)) {
@@ -102,7 +117,7 @@ async function main(): Promise<void> {
     const child = spawn(process.execPath, [resolve('dist/server.js')], {
       cwd: temporaryDirectory,
       env: {
-        NODE_ENV: 'production',
+        NODE_ENV: 'test',
         SERVICE_NAME: 'knowledge-service',
         HOST: '127.0.0.1',
         PORT: String(port),
@@ -110,6 +125,11 @@ async function main(): Promise<void> {
         CLIENT_ORIGIN: FRONTEND_ORIGIN,
         AUTH_SERVICE_BASE_URL: 'http://127.0.0.1:1/api/v1',
         TAANS_CATALOG_BASE_URL: 'http://127.0.0.1:1/api/v1',
+        DATABASE_URL: postgres.DATABASE_URL,
+        DATABASE_SSL_MODE: 'disable',
+        DATABASE_POOL_MAX: '2',
+        DATABASE_CONNECTION_TIMEOUT_MS: '3000',
+        DATABASE_STATEMENT_TIMEOUT_MS: '5000',
         DOTENV_CONFIG_PATH: join(temporaryDirectory, '.env'),
         ...(commit === undefined ? {} : { RELEASE_COMMIT: commit }),
       },
@@ -194,7 +214,10 @@ async function main(): Promise<void> {
         success: true,
         service: 'knowledge-service',
         status: 'ready',
-        checks: { http: 'accepting_traffic' },
+        checks: {
+          http: 'accepting_traffic',
+          postgresql: 'connected',
+        },
       });
 
       const metadata = await fetch(`${baseUrl}/version`, {
@@ -206,7 +229,7 @@ async function main(): Promise<void> {
       assert.deepEqual(metadataBody, {
         service: 'knowledge-service',
         version,
-        environment: 'production',
+        environment: 'test',
         commit: commit ?? null,
       });
 
@@ -227,8 +250,18 @@ async function main(): Promise<void> {
       assert.deepEqual(exit, { code: 0, signal: null });
       assert.ok(diagnostics.includes('HTTP server stopped'), 'Expected graceful shutdown log');
 
+      assert.ok(
+        diagnostics.includes('PostgreSQL startup connectivity verified'),
+        'Expected PostgreSQL startup connectivity log',
+      );
+
+      assert.ok(
+        diagnostics.includes('PostgreSQL pool closed'),
+        'Expected PostgreSQL graceful shutdown log',
+      );
+
       console.info(
-        'Compiled production smoke checks passed: health, readiness, version, CORS, 404, request ID and SIGTERM.',
+        'Compiled application smoke checks passed: health, PostgreSQL readiness, version, CORS, 404, request ID, SIGTERM and database cleanup.',
       );
     } finally {
       if (!exited) {

@@ -22,7 +22,29 @@ jobs:
   quality-gate:
     name: quality-gate
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+
+    env:
+      # Synthetic password for the disposable CI container only.
+      KNOWLEDGE_POSTGRES_PASSWORD: '0123456789abcdef0123456789abcdef0123456789abcdef'
+
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17
+
+        env:
+          POSTGRES_USER: knowledge_admin
+          POSTGRES_PASSWORD: '0123456789abcdef0123456789abcdef0123456789abcdef'
+          POSTGRES_DB: knowledge_service_ci
+
+        ports:
+          - 5433:5432
+
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U knowledge_admin -d knowledge_service_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
 
     steps:
       - name: Checkout source
@@ -51,8 +73,99 @@ jobs:
       - name: Run tests and verify coverage thresholds
         run: npm run test:coverage
 
+      - name: Provision PostgreSQL roles and schemas
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+
+        run: |
+          set -euo pipefail
+
+          export KNOWLEDGE_MIGRATOR_PASSWORD="$(openssl rand -hex 24)"
+          export KNOWLEDGE_APP_PASSWORD="$(openssl rand -hex 24)"
+
+          echo "::add-mask::$KNOWLEDGE_MIGRATOR_PASSWORD"
+          echo "::add-mask::$KNOWLEDGE_APP_PASSWORD"
+
+          printf 'KNOWLEDGE_MIGRATOR_PASSWORD=%s\n' \
+            "$KNOWLEDGE_MIGRATOR_PASSWORD" >> "$GITHUB_ENV"
+
+          printf 'KNOWLEDGE_APP_PASSWORD=%s\n' \
+            "$KNOWLEDGE_APP_PASSWORD" >> "$GITHUB_ENV"
+
+          PGPASSWORD="$KNOWLEDGE_POSTGRES_PASSWORD" \
+          docker exec -i \
+            -e PGPASSWORD \
+            -e KNOWLEDGE_BOOTSTRAP_DATABASE=knowledge_service_ci \
+            -e KNOWLEDGE_MIGRATOR_PASSWORD \
+            -e KNOWLEDGE_APP_PASSWORD \
+            "$POSTGRES_CONTAINER_ID" \
+            psql \
+              -X \
+              -h 127.0.0.1 \
+              -U knowledge_admin \
+              -d knowledge_service_ci \
+              -v ON_ERROR_STOP=1 \
+            < scripts/bootstrap-postgres-dev.sql
+
+      - name: Apply PostgreSQL schema migrations
+        env:
+          NODE_ENV: test
+          MIGRATION_ENV_FILE: /dev/null
+          MIGRATION_DATABASE_SSL_MODE: disable
+
+        run: |
+          set -euo pipefail
+
+          export MIGRATION_DATABASE_URL="postgresql://knowledge_migrator:${KNOWLEDGE_MIGRATOR_PASSWORD}@127.0.0.1:5433/knowledge_service_ci"
+
+          npm run db:migrate
+
+      - name: Verify idempotent migration execution
+        env:
+          NODE_ENV: test
+          MIGRATION_ENV_FILE: /dev/null
+          MIGRATION_DATABASE_SSL_MODE: disable
+
+        run: |
+          set -euo pipefail
+
+          export MIGRATION_DATABASE_URL="postgresql://knowledge_migrator:${KNOWLEDGE_MIGRATOR_PASSWORD}@127.0.0.1:5433/knowledge_service_ci"
+
+          npm run db:migrate | tee /tmp/migration-rerun.log
+
+          grep -F 'newlyApplied: []' /tmp/migration-rerun.log
+
+      - name: Verify PostgreSQL schema integrity and runtime permissions
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+
+          PGPASSWORD="$KNOWLEDGE_APP_PASSWORD" \
+          docker exec -i \
+            -e PGPASSWORD \
+            "$POSTGRES_CONTAINER_ID" \
+            psql \
+              -X \
+              -h 127.0.0.1 \
+              -U knowledge_app \
+              -d knowledge_service_ci \
+              -v ON_ERROR_STOP=1 \
+            < scripts/verify-schema.sql
+
+      - name: Verify migration engine against real PostgreSQL
+        env:
+          MIGRATION_VERIFICATION_USE_ENV: 'true'
+
+        run: npm run test:migrations
+
       - name: Build production output
         run: npm run build
 
-      - name: Verify compiled HTTP server and graceful shutdown
-        run: npm run smoke:compiled
+      - name: Verify compiled application with PostgreSQL
+        run: |
+          set -euo pipefail
+
+          export SMOKE_DATABASE_URL="postgresql://knowledge_app:${KNOWLEDGE_APP_PASSWORD}@127.0.0.1:5433/knowledge_service_ci"
+
+          npm run smoke:compiled

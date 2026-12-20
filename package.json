@@ -14,7 +14,9 @@
     "format:check": "prettier --check .",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "smoke:compiled": "tsx scripts/smoke-compiled.ts"
+    "smoke:compiled": "tsx scripts/smoke-compiled.ts",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "test:migrations": "tsx scripts/verify-migrations.ts"
   },
   "keywords": [],
   "author": "",
@@ -30,6 +32,7 @@
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "helmet": "^9.0.0",
+    "pg": "^8.23.1",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "zod": "^4.6.7"
@@ -39,6 +42,7 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^10.17.0",
