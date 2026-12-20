@@ -3,6 +3,9 @@ import type { Logger } from 'pino';
 
 import type { Environment } from './config/env.js';
 
+import { AuthClient } from './integrations/auth/auth.client.js';
+import type { AuthValidator } from './shared/middlewares/authenticate.middleware.js';
+
 import { createApiRouter } from './routes/index.js';
 
 import { NotFoundError } from './shared/errors/app-error.js';
@@ -22,6 +25,11 @@ export function createApp(
   version: string,
   logger: Logger = createLogger(env),
   databaseReadiness: DatabaseReadiness,
+  authValidator: AuthValidator = new AuthClient({
+    baseUrl: env.AUTH_SERVICE_BASE_URL,
+    timeoutMs: env.AUTH_SERVICE_TIMEOUT_MS,
+    maxInFlight: env.AUTH_SERVICE_MAX_IN_FLIGHT,
+  }),
 ): Express {
   const app = express();
 
@@ -32,7 +40,7 @@ export function createApp(
   app.use(...createSecurityMiddleware(env));
   app.use(express.json({ limit: '100kb' }));
 
-  app.use(createApiRouter(env, runtime, version, databaseReadiness));
+  app.use(createApiRouter(env, runtime, version, databaseReadiness, authValidator));
 
   app.use((_request, _response, next) => {
     next(new NotFoundError());

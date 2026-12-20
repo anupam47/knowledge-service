@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type Server as HttpServer,
+} from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +19,150 @@ const FRONTEND_ORIGIN = 'http://localhost:8379';
 const STARTUP_TIMEOUT_MS = 20000;
 const REQUEST_TIMEOUT_MS = 3000;
 const SHUTDOWN_TIMEOUT_MS = 12000;
+
+const AUTH_CONTEXT_PATH = '/api/v1/knowledge/auth/context';
+
+const SMOKE_AUTH_CONTEXT = {
+  userId: 'smoke-user',
+  sessionId: 'smoke-session',
+  role: 'customer',
+  permissions: ['fixture_read'],
+  expiresAt: '2099-01-01T00:00:00.000Z',
+};
+
+async function startAuthStub() {
+  let requestCount = 0;
+
+  const server = createHttpServer((request, response) => {
+    requestCount += 1;
+
+    response.setHeader('Content-Type', 'application/json');
+    response.setHeader('Cache-Control', 'no-store');
+
+    if (request.method !== 'POST' || request.url !== '/api/v1/auth/validate') {
+      response.statusCode = 404;
+      response.end(
+        JSON.stringify({
+          success: false,
+          code: 'NOT_FOUND',
+          message: 'Route not found',
+        }),
+      );
+      return;
+    }
+
+    if (request.headers.authorization !== 'Bearer smoke-valid-token') {
+      response.statusCode = 401;
+      response.end(
+        JSON.stringify({
+          success: false,
+          code: 'AUTH_TOKEN_INVALID',
+          message: 'Invalid access token',
+        }),
+      );
+      return;
+    }
+
+    response.statusCode = 200;
+    response.end(
+      JSON.stringify({
+        success: true,
+        data: SMOKE_AUTH_CONTEXT,
+      }),
+    );
+  });
+
+  await new Promise<void>((done, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', done);
+  });
+
+  const address = server.address();
+
+  if (address === null || typeof address === 'string') {
+    server.close();
+    throw new Error('Could not start local authentication stub');
+  }
+
+  return {
+    server,
+    baseUrl: `http://127.0.0.1:${address.port}/api/v1`,
+    getRequestCount: () => requestCount,
+  };
+}
+
+async function stopAuthStub(server: HttpServer): Promise<void> {
+  await new Promise<void>((done, reject) => {
+    server.close((error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+
+      done();
+    });
+
+    server.closeAllConnections();
+  });
+}
+
+async function verifyDuplicateAuthorization(baseUrl: string): Promise<void> {
+  const result = await new Promise<{
+    status: number | undefined;
+    body: string;
+  }>((done, reject) => {
+    const outgoing = httpRequest(
+      `${baseUrl}${AUTH_CONTEXT_PATH}`,
+      {
+        method: 'GET',
+        headers: [
+          'Host',
+          new URL(baseUrl).host,
+          'Connection',
+          'close',
+          'Authorization',
+          'Bearer smoke-valid-token',
+          'Authorization',
+          'Bearer duplicate-token',
+        ],
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      },
+      (incoming) => {
+        let body = '';
+
+        incoming.setEncoding('utf8');
+
+        incoming.on('data', (chunk: string) => {
+          body += chunk;
+        });
+
+        incoming.once('error', reject);
+
+        incoming.once('end', () => {
+          done({
+            status: incoming.statusCode,
+            body,
+          });
+        });
+      },
+    );
+
+    outgoing.once('error', reject);
+    outgoing.end();
+  });
+
+  assert.equal(result.status, 401);
+
+  const body: unknown = JSON.parse(result.body);
+
+  assert.deepEqual(body, {
+    success: false,
+    error: {
+      code: 'AUTH_REQUIRED',
+      message: 'A valid Bearer access token is required',
+    },
+  });
+}
 
 async function findAvailablePort(): Promise<number> {
   const listener = createServer();
@@ -112,8 +261,12 @@ async function main(): Promise<void> {
 
   const temporaryDirectory = await mkdtemp(join(tmpdir(), 'knowledge-smoke-'));
   let diagnostics = '';
+  let authStubServer: HttpServer | undefined;
 
   try {
+    const authStub = await startAuthStub();
+    authStubServer = authStub.server;
+
     const child = spawn(process.execPath, [resolve('dist/server.js')], {
       cwd: temporaryDirectory,
       env: {
@@ -123,7 +276,7 @@ async function main(): Promise<void> {
         PORT: String(port),
         LOG_LEVEL: 'info',
         CLIENT_ORIGIN: FRONTEND_ORIGIN,
-        AUTH_SERVICE_BASE_URL: 'http://127.0.0.1:1/api/v1',
+        AUTH_SERVICE_BASE_URL: authStub.baseUrl,
         TAANS_CATALOG_BASE_URL: 'http://127.0.0.1:1/api/v1',
         DATABASE_URL: postgres.DATABASE_URL,
         DATABASE_SSL_MODE: 'disable',
@@ -246,6 +399,97 @@ async function main(): Promise<void> {
         error: { code: 'NOT_FOUND', message: 'Route not found' },
       });
 
+      const missingAuth = await fetch(`${baseUrl}${AUTH_CONTEXT_PATH}`, {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+
+      assert.equal(missingAuth.status, 401);
+      assert.equal(missingAuth.headers.get('cache-control'), 'no-store');
+
+      const missingAuthBody: unknown = await missingAuth.json();
+
+      assert.deepEqual(missingAuthBody, {
+        success: false,
+        error: {
+          code: 'AUTH_REQUIRED',
+          message: 'A valid Bearer access token is required',
+        },
+      });
+
+      const malformedAuth = await fetch(`${baseUrl}${AUTH_CONTEXT_PATH}`, {
+        headers: {
+          Authorization: 'Basic smoke-invalid-token',
+        },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+
+      assert.equal(malformedAuth.status, 401);
+
+      const malformedAuthBody: unknown = await malformedAuth.json();
+
+      assert.deepEqual(malformedAuthBody, {
+        success: false,
+        error: {
+          code: 'AUTH_INVALID_TOKEN',
+          message: 'Invalid Bearer access token',
+        },
+      });
+
+      await verifyDuplicateAuthorization(baseUrl);
+
+      assert.equal(
+        authStub.getRequestCount(),
+        0,
+        'Invalid authorization headers must not reach upstream',
+      );
+
+      const invalidToken = await fetch(`${baseUrl}${AUTH_CONTEXT_PATH}`, {
+        headers: {
+          Authorization: 'Bearer smoke-invalid-token',
+        },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+
+      assert.equal(invalidToken.status, 401);
+
+      const invalidTokenBody: unknown = await invalidToken.json();
+
+      assert.deepEqual(invalidTokenBody, {
+        success: false,
+        error: {
+          code: 'AUTH_INVALID_TOKEN',
+          message: 'Invalid or missing access token',
+        },
+      });
+
+      assert.equal(authStub.getRequestCount(), 1);
+
+      const authenticated = await fetch(`${baseUrl}${AUTH_CONTEXT_PATH}`, {
+        headers: {
+          Authorization: 'Bearer smoke-valid-token',
+        },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+
+      assert.equal(authenticated.status, 200);
+      assert.equal(authenticated.headers.get('cache-control'), 'no-store');
+
+      const authenticatedBody: unknown = await authenticated.json();
+
+      assert.deepEqual(authenticatedBody, {
+        success: true,
+        data: {
+          userId: SMOKE_AUTH_CONTEXT.userId,
+          role: SMOKE_AUTH_CONTEXT.role,
+          permissions: SMOKE_AUTH_CONTEXT.permissions,
+          expiresAt: SMOKE_AUTH_CONTEXT.expiresAt,
+        },
+      });
+
+      assert.equal(authStub.getRequestCount(), 2);
+
+      console.info('PASS: Compiled authentication flow and duplicate header protection');
+
       const exit = await stopChild();
       assert.deepEqual(exit, { code: 0, signal: null });
       assert.ok(diagnostics.includes('HTTP server stopped'), 'Expected graceful shutdown log');
@@ -261,7 +505,7 @@ async function main(): Promise<void> {
       );
 
       console.info(
-        'Compiled application smoke checks passed: health, PostgreSQL readiness, version, CORS, 404, request ID, SIGTERM and database cleanup.',
+        'Compiled application smoke checks passed: health, PostgreSQL readiness, version, CORS, 404, request ID, authentication, duplicate headers, SIGTERM and database cleanup.',
       );
     } finally {
       if (!exited) {
@@ -275,7 +519,13 @@ async function main(): Promise<void> {
     }
     throw error;
   } finally {
-    await rm(temporaryDirectory, { recursive: true, force: true });
+    try {
+      if (authStubServer) {
+        await stopAuthStub(authStubServer);
+      }
+    } finally {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
   }
 }
 

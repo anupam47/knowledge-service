@@ -1,5 +1,8 @@
 import { Router } from 'express';
 
+import type { AuthValidator } from '../shared/middlewares/authenticate.middleware.js';
+import { createAuthRouter } from './auth.routes.js';
+
 import type { Environment } from '../config/env.js';
 import type { DatabaseReadiness } from '../shared/health/database-readiness.js';
 import type { RuntimeState } from '../shared/runtime-state.js';
@@ -13,6 +16,7 @@ export function createApiRouter(
   runtime: RuntimeState,
   version: string,
   databaseReadiness: DatabaseReadiness,
+  authValidator: AuthValidator,
 ): Router {
   const router = Router();
 
@@ -21,6 +25,8 @@ export function createApiRouter(
   router.use(createReadinessRouter(env.SERVICE_NAME, runtime, databaseReadiness));
 
   router.use(createVersionRouter(env, version));
+
+  router.use('/api/v1/knowledge/auth', createAuthRouter(authValidator));
 
   return router;
 }
