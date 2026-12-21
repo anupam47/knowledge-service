@@ -85,7 +85,61 @@ describe('Vector search repository', () => {
       },
     ]);
 
-    expect(executor.calls[0]?.values).toEqual([PROFILE_ID, 3, '[1,0,0]', 10]);
+    expect(executor.calls[0]?.values).toEqual([PROFILE_ID, 3, '[1,0,0]', 10, null, null]);
+  });
+
+  it('passes both catalogue filters as SQL parameters', async () => {
+    const executor = new FakeExecutor();
+    const repository = new VectorSearchRepository(executor);
+
+    const externalId = 'b'.repeat(24);
+
+    await repository.search({
+      ...INPUT,
+      filters: {
+        entityType: 'product',
+        externalId,
+      },
+    });
+
+    expect(executor.calls[0]?.values).toEqual([
+      PROFILE_ID,
+      3,
+      '[1,0,0]',
+      10,
+      'product',
+      externalId,
+    ]);
+  });
+
+  it('supports an entity type filter independently', async () => {
+    const executor = new FakeExecutor();
+    const repository = new VectorSearchRepository(executor);
+
+    await repository.search({
+      ...INPUT,
+      filters: {
+        entityType: 'category',
+      },
+    });
+
+    expect(executor.calls[0]?.values).toEqual([PROFILE_ID, 3, '[1,0,0]', 10, 'category', null]);
+  });
+
+  it('supports an external identity filter independently', async () => {
+    const executor = new FakeExecutor();
+    const repository = new VectorSearchRepository(executor);
+
+    const externalId = 'c'.repeat(24);
+
+    await repository.search({
+      ...INPUT,
+      filters: {
+        externalId,
+      },
+    });
+
+    expect(executor.calls[0]?.values).toEqual([PROFILE_ID, 3, '[1,0,0]', 10, null, externalId]);
   });
 
   it('defaults the top-K limit to five', async () => {
@@ -97,7 +151,7 @@ describe('Vector search repository', () => {
       vector: INPUT.vector,
     });
 
-    expect(executor.calls[0]?.values).toEqual([PROFILE_ID, 3, '[1,0,0]', 5]);
+    expect(executor.calls[0]?.values).toEqual([PROFILE_ID, 3, '[1,0,0]', 5, null, null]);
   });
 
   it('filters eligible knowledge and orders results deterministically', async () => {
@@ -113,6 +167,9 @@ describe('Vector search repository', () => {
     expect(statement).toContain('e.dimensions = $2');
     expect(statement).toContain('d.is_current = TRUE');
     expect(statement).toContain("s.status = 'active'");
+    expect(statement).toContain("(c.metadata->>'accessScope') = 'authenticated_catalog'");
+    expect(statement).toContain('($5::text IS NULL OR s.entity_type = $5::text)');
+    expect(statement).toContain('($6::text IS NULL OR s.external_id = $6::text)');
     expect(statement).toContain('ORDER BY cosine_distance ASC, c.id ASC');
     expect(statement).toContain('LIMIT $4');
   });

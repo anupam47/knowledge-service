@@ -6,6 +6,10 @@ export interface VectorSearchInput {
   profile: EmbeddingProfileReference;
   vector: readonly number[];
   limit?: number;
+  filters?: {
+    entityType?: SourceEntityType;
+    externalId?: string;
+  };
 }
 
 export interface VectorSearchResult {
