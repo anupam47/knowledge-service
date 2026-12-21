@@ -16,6 +16,7 @@ import { CatalogSyncJobRepository } from '../jobs/catalog-sync-job.repository.js
 import type { CatalogSyncJob, CatalogSyncJobInput } from '../jobs/catalog-sync-job.types.js';
 
 import { CatalogIngestionService } from './catalog-ingestion.service.js';
+import type { CatalogIngestionResult } from './catalog-ingestion.types.js';
 
 import type { CatalogSnapshotService } from '../snapshots/catalog-snapshot.service.js';
 
@@ -93,6 +94,8 @@ export class CatalogSyncService {
     private readonly reader: CatalogSyncReader,
 
     private readonly snapshots: Pick<CatalogSnapshotService, 'capture'>,
+
+    private readonly indexDocument?: (documentId: string) => Promise<void>,
   ) {
     this.jobs = new CatalogSyncJobRepository(database);
   }
@@ -133,8 +136,10 @@ export class CatalogSyncService {
   }
 
   private async ingestRecord(jobId: string, entity: CatalogEntityDto): Promise<void> {
+    let result: CatalogIngestionResult;
+
     try {
-      await this.database.withTransaction(async (transaction) => {
+      result = await this.database.withTransaction(async (transaction) => {
         // Reuse the outer transaction rather than
         // opening another transaction.
         const ingestion = new CatalogIngestionService({
@@ -148,6 +153,8 @@ export class CatalogSyncService {
         // Source/document writes and job progress
         // must commit or roll back together.
         requireTransition(await jobs.recordOutcome(jobId, result.outcome));
+
+        return result;
       });
     } catch (error: unknown) {
       // A known, malformed catalogue record can be skipped.
@@ -163,10 +170,40 @@ export class CatalogSyncService {
       // transaction commit outcome may be uncertain.
       throw error;
     }
+
+    // Index only accepted documents, outside the ingestion transaction.
+    if (this.indexDocument && (result.outcome === 'created' || result.outcome === 'unchanged')) {
+      if (result.documentId === null) {
+        throw new AppError(
+          'CATALOG_SYNC_STATE_CONFLICT',
+          409,
+          'Accepted catalogue document is unavailable',
+        );
+      }
+
+      await this.indexDocument(result.documentId);
+    }
   }
 
   async run(input: CatalogSyncJobInput): Promise<CatalogSyncJob> {
     const job = await this.jobs.create(input);
+
+    return this.runClaimedJob(job);
+  }
+
+  async runClaimedJob(job: CatalogSyncJob): Promise<CatalogSyncJob> {
+    if (job.status !== 'running' || job.selectionReady || job.processedCount !== 0) {
+      throw new AppError(
+        'CATALOG_SYNC_STATE_CONFLICT',
+        409,
+        'Catalogue synchronization job is not ready for execution',
+      );
+    }
+
+    const input: CatalogSyncJobInput = {
+      productLimit: job.productLimit,
+      categoryLimit: job.categoryLimit,
+    };
 
     let stage: SyncStage = 'discovery';
 

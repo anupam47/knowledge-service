@@ -22,6 +22,14 @@ import {
   type CatalogSyncReader,
 } from '../../src/modules/knowledge/ingestion/catalog-sync.service.js';
 
+import { handleCatalogSyncMessage } from '../../src/modules/knowledge/ingestion/catalog-sync-message.handler.js';
+
+import { createCatalogSyncRequestedEvent } from '../../src/modules/knowledge/ingestion/catalog-sync.event.js';
+
+import { CatalogSyncRequestService } from '../../src/modules/knowledge/ingestion/catalog-sync-request.service.js';
+
+import type { CatalogSyncRequestedEvent } from '../../src/modules/knowledge/ingestion/catalog-sync.event.js';
+
 import type { CatalogSnapshotService } from '../../src/modules/knowledge/snapshots/catalog-snapshot.service.js';
 
 const JOB_ID = '11111111-1111-4111-8111-111111111111';
@@ -118,7 +126,7 @@ function createJob(): CatalogSyncJob {
   };
 }
 
-function createFixture() {
+function createFixture(indexDocument?: (documentId: string) => Promise<void>) {
   const products = [
     createProduct('aaaaaaaaaaaaaaaaaaaaaaaa'),
     createProduct('bbbbbbbbbbbbbbbbbbbbbbbb'),
@@ -160,7 +168,9 @@ function createFixture() {
 
   const job = createJob();
 
-  const create = vi.spyOn(CatalogSyncJobRepository.prototype, 'create').mockResolvedValue(job);
+  const create = vi
+    .spyOn(CatalogSyncJobRepository.prototype, 'create')
+    .mockImplementation((input) => Promise.resolve({ ...job, ...input }));
 
   const setSelection = vi
     .spyOn(CatalogSyncJobRepository.prototype, 'setSelection')
@@ -201,6 +211,7 @@ function createFixture() {
       getCategories,
     },
     { capture },
+    indexDocument,
   );
 
   return {
@@ -221,6 +232,135 @@ function createFixture() {
 }
 
 describe('Catalogue synchronization orchestrator', () => {
+  it('executes an existing claimed job without creating another job', async () => {
+    const fixture = createFixture();
+
+    await fixture.service.runClaimedJob({
+      ...createJob(),
+      productLimit: 1,
+      categoryLimit: 0,
+    });
+
+    expect(fixture.create).not.toHaveBeenCalled();
+
+    expect(fixture.setSelection).toHaveBeenCalledWith(JOB_ID, {
+      productCount: 1,
+      categoryCount: 0,
+    });
+
+    expect(fixture.ingest).toHaveBeenCalledOnce();
+    expect(fixture.finish).toHaveBeenCalledWith(JOB_ID, null);
+  });
+
+  it('rejects an already processed job', async () => {
+    const fixture = createFixture();
+
+    await expect(
+      fixture.service.runClaimedJob({
+        ...createJob(),
+        selectionReady: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'CATALOG_SYNC_STATE_CONFLICT',
+    });
+
+    expect(fixture.scanProducts).not.toHaveBeenCalled();
+    expect(fixture.ingest).not.toHaveBeenCalled();
+  });
+
+  it.each(['created', 'unchanged'] as const)(
+    'indexes a document with outcome %s',
+    async (outcome) => {
+      const indexDocument = vi
+        .fn<(documentId: string) => Promise<void>>()
+        .mockResolvedValue(undefined);
+
+      const fixture = createFixture(indexDocument);
+
+      fixture.ingest.mockResolvedValue({
+        outcome,
+        sourceId: SOURCE_ID,
+        documentId: DOCUMENT_ID,
+        revision: 1,
+      });
+
+      await fixture.service.run({
+        productLimit: 1,
+        categoryLimit: 0,
+      });
+
+      expect(indexDocument).toHaveBeenCalledOnce();
+      expect(indexDocument).toHaveBeenCalledWith(DOCUMENT_ID);
+      expect(fixture.finish).toHaveBeenCalledWith(JOB_ID, null);
+    },
+  );
+
+  it.each(['stale', 'conflict'] as const)(
+    'does not index a document with outcome %s',
+    async (outcome) => {
+      const indexDocument = vi
+        .fn<(documentId: string) => Promise<void>>()
+        .mockResolvedValue(undefined);
+
+      const fixture = createFixture(indexDocument);
+
+      fixture.ingest.mockResolvedValue({
+        outcome,
+        sourceId: SOURCE_ID,
+        documentId: null,
+        revision: null,
+      });
+
+      await fixture.service.run({
+        productLimit: 1,
+        categoryLimit: 0,
+      });
+
+      expect(indexDocument).not.toHaveBeenCalled();
+    },
+  );
+
+  it('stops synchronization when document indexing fails', async () => {
+    const indexDocument = vi
+      .fn<(documentId: string) => Promise<void>>()
+      .mockRejectedValue(new Error('Synthetic indexing failure'));
+
+    const fixture = createFixture(indexDocument);
+
+    await fixture.service.run({
+      productLimit: 2,
+      categoryLimit: 0,
+    });
+
+    expect(fixture.ingest).toHaveBeenCalledOnce();
+
+    expect(fixture.finish).toHaveBeenCalledWith(JOB_ID, 'CATALOG_SYNC_PROCESSING_FAILED');
+  });
+
+  it('rejects an accepted record without a document ID', async () => {
+    const indexDocument = vi
+      .fn<(documentId: string) => Promise<void>>()
+      .mockResolvedValue(undefined);
+
+    const fixture = createFixture(indexDocument);
+
+    fixture.ingest.mockResolvedValue({
+      outcome: 'created',
+      sourceId: SOURCE_ID,
+      documentId: null,
+      revision: null,
+    });
+
+    await fixture.service.run({
+      productLimit: 1,
+      categoryLimit: 0,
+    });
+
+    expect(indexDocument).not.toHaveBeenCalled();
+
+    expect(fixture.finish).toHaveBeenCalledWith(JOB_ID, 'CATALOG_SYNC_STATE_CONFLICT');
+  });
+
   it('processes the selected bounded catalogue sample', async () => {
     const fixture = createFixture();
 
@@ -615,5 +755,248 @@ describe('Catalogue synchronization snapshot integration', () => {
     expect(fixture.recordOutcome).not.toHaveBeenCalled();
 
     expect(fixture.finish).toHaveBeenCalledWith(JOB_ID, 'CATALOG_SYNC_SNAPSHOT_FAILED');
+  });
+});
+
+describe('Catalogue Kafka message handler', () => {
+  function createMessageFixture() {
+    const event = createCatalogSyncRequestedEvent(JOB_ID, 'request-123');
+
+    const claimed = createJob();
+
+    const completed: CatalogSyncJob = {
+      ...claimed,
+      status: 'completed',
+      finishedAt: new Date(TIMESTAMP),
+    };
+
+    const claimQueued = vi.fn<CatalogSyncJobRepository['claimQueued']>().mockResolvedValue(claimed);
+
+    const findById = vi.fn<CatalogSyncJobRepository['findById']>().mockResolvedValue(completed);
+
+    const runClaimedJob = vi.fn<CatalogSyncService['runClaimedJob']>().mockResolvedValue(completed);
+
+    const jobs = { claimQueued, findById };
+    const service = { runClaimedJob };
+
+    const key = Buffer.from(event.aggregateKey);
+    const value = Buffer.from(JSON.stringify(event));
+
+    return {
+      claimed,
+      completed,
+      claimQueued,
+      findById,
+      runClaimedJob,
+      jobs,
+      service,
+      key,
+      value,
+      execute: () => handleCatalogSyncMessage(key, value, jobs, service),
+    };
+  }
+
+  it('claims and executes a valid queued job', async () => {
+    const fixture = createMessageFixture();
+
+    expect(await fixture.execute()).toEqual(fixture.completed);
+
+    expect(fixture.claimQueued).toHaveBeenCalledWith(JOB_ID);
+    expect(fixture.runClaimedJob).toHaveBeenCalledWith(fixture.claimed);
+    expect(fixture.findById).not.toHaveBeenCalled();
+  });
+
+  it.each(['completed', 'partial', 'failed'] as const)(
+    'does not execute a duplicate event for a %s job',
+    async (status) => {
+      const fixture = createMessageFixture();
+
+      fixture.claimQueued.mockResolvedValue(null);
+
+      fixture.findById.mockResolvedValue({
+        ...fixture.completed,
+        status,
+        failureCode: status === 'completed' ? null : 'CATALOG_SYNC_PROCESSING_FAILED',
+      });
+
+      const result = await fixture.execute();
+
+      expect(result.status).toBe(status);
+      expect(fixture.runClaimedJob).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects an already running job without executing it', async () => {
+    const fixture = createMessageFixture();
+
+    fixture.claimQueued.mockResolvedValue(null);
+    fixture.findById.mockResolvedValue(fixture.claimed);
+
+    await expect(fixture.execute()).rejects.toMatchObject({
+      code: 'CATALOG_SYNC_STATE_CONFLICT',
+    });
+
+    expect(fixture.runClaimedJob).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown job', async () => {
+    const fixture = createMessageFixture();
+
+    fixture.claimQueued.mockResolvedValue(null);
+    fixture.findById.mockResolvedValue(null);
+
+    await expect(fixture.execute()).rejects.toMatchObject({
+      code: 'CATALOG_SYNC_JOB_NOT_FOUND',
+    });
+
+    expect(fixture.runClaimedJob).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid message content before database access', async () => {
+    const fixture = createMessageFixture();
+
+    for (const value of [null, Buffer.from('invalid JSON'), Buffer.alloc(4097)]) {
+      await expect(
+        handleCatalogSyncMessage(fixture.key, value, fixture.jobs, fixture.service),
+      ).rejects.toMatchObject({
+        code: 'CATALOG_EVENT_INVALID',
+      });
+    }
+
+    expect(fixture.claimQueued).not.toHaveBeenCalled();
+  });
+
+  it('rejects an incorrect Kafka message key', async () => {
+    const fixture = createMessageFixture();
+
+    await expect(
+      handleCatalogSyncMessage(
+        Buffer.from('incorrect-key'),
+        fixture.value,
+        fixture.jobs,
+        fixture.service,
+      ),
+    ).rejects.toMatchObject({
+      code: 'CATALOG_EVENT_INVALID',
+    });
+
+    expect(fixture.claimQueued).not.toHaveBeenCalled();
+  });
+
+  it('propagates processing failures without reporting completion', async () => {
+    const fixture = createMessageFixture();
+
+    fixture.runClaimedJob.mockRejectedValue(new Error('Synthetic processing failure'));
+
+    await expect(fixture.execute()).rejects.toThrow('Synthetic processing failure');
+  });
+});
+
+describe('Asynchronous catalogue sync requests', () => {
+  function createRequestFixture() {
+    const job: CatalogSyncJob = {
+      ...createJob(),
+      status: 'queued',
+      productLimit: 5,
+      categoryLimit: 3,
+    };
+
+    const create = vi.fn<CatalogSyncJobRepository['create']>().mockResolvedValue(job);
+
+    const findById = vi.fn<CatalogSyncJobRepository['findById']>().mockResolvedValue(job);
+
+    const publish = vi
+      .fn<(event: CatalogSyncRequestedEvent) => Promise<void>>()
+      .mockResolvedValue(undefined);
+
+    const service = new CatalogSyncRequestService({ create, findById }, publish);
+
+    return { job, create, findById, publish, service };
+  }
+
+  it('creates a queued job before publishing its event', async () => {
+    const fixture = createRequestFixture();
+
+    fixture.publish.mockImplementation((event) => {
+      expect(fixture.create).toHaveBeenCalledWith({ productLimit: 5, categoryLimit: 3 }, 'queued');
+
+      expect(event.eventType).toBe('catalog.sync.requested');
+      expect(event.payload.jobId).toBe(JOB_ID);
+      expect(event.correlationId).toBe('request-123');
+
+      return Promise.resolve();
+    });
+
+    expect(await fixture.service.submit({}, 'request-123')).toEqual(fixture.job);
+
+    expect(fixture.publish).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { productLimit: 0, categoryLimit: 0 },
+    { productLimit: 6, categoryLimit: 0 },
+    { productLimit: 0, categoryLimit: 4 },
+    { productLimit: '1' },
+    { accessToken: 'synthetic-token' },
+  ])('rejects invalid requests before creating jobs', async (input) => {
+    const fixture = createRequestFixture();
+
+    await expect(fixture.service.submit(input, 'request-123')).rejects.toMatchObject({
+      code: 'CATALOG_SYNC_INVALID_LIMIT',
+    });
+
+    expect(fixture.create).not.toHaveBeenCalled();
+    expect(fixture.publish).not.toHaveBeenCalled();
+  });
+
+  it('does not publish when database job creation fails', async () => {
+    const fixture = createRequestFixture();
+
+    fixture.create.mockRejectedValue(new Error('Database unavailable'));
+
+    await expect(fixture.service.submit({}, 'request-123')).rejects.toThrow('Database unavailable');
+
+    expect(fixture.publish).not.toHaveBeenCalled();
+  });
+
+  it('does not report successful submission when publishing fails', async () => {
+    const fixture = createRequestFixture();
+
+    fixture.publish.mockRejectedValue(new Error('Broker unavailable'));
+
+    await expect(fixture.service.submit({}, 'request-123')).rejects.toMatchObject({
+      code: 'CATALOG_SYNC_PUBLISH_FAILED',
+      statusCode: 503,
+    });
+
+    expect(fixture.create).toHaveBeenCalledOnce();
+  });
+
+  it('retrieves an existing job', async () => {
+    const fixture = createRequestFixture();
+
+    expect(await fixture.service.getById(JOB_ID)).toEqual(fixture.job);
+
+    expect(fixture.findById).toHaveBeenCalledWith(JOB_ID);
+  });
+
+  it('rejects an unknown job', async () => {
+    const fixture = createRequestFixture();
+
+    fixture.findById.mockResolvedValue(null);
+
+    await expect(fixture.service.getById(JOB_ID)).rejects.toMatchObject({
+      code: 'CATALOG_SYNC_JOB_NOT_FOUND',
+    });
+  });
+
+  it('rejects an invalid job ID before database access', async () => {
+    const fixture = createRequestFixture();
+
+    await expect(fixture.service.getById('invalid')).rejects.toMatchObject({
+      code: 'CATALOG_SYNC_INVALID_JOB_ID',
+    });
+
+    expect(fixture.findById).not.toHaveBeenCalled();
   });
 });

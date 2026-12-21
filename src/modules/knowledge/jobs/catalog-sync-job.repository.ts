@@ -62,7 +62,10 @@ export class CatalogSyncJobRepository {
     return row ? toCatalogSyncJob(row) : null;
   }
 
-  async create(input: CatalogSyncJobInput): Promise<CatalogSyncJob> {
+  async create(
+    input: CatalogSyncJobInput,
+    status: 'running' | 'queued' = 'running',
+  ): Promise<CatalogSyncJob> {
     if (
       !isValidCount(input.productLimit) ||
       !isValidCount(input.categoryLimit) ||
@@ -79,13 +82,14 @@ export class CatalogSyncJobRepository {
       `
         INSERT INTO knowledge.catalog_sync_jobs (
           product_limit,
-          category_limit
+          category_limit,
+          status
         )
-        VALUES ($1, $2)
+        VALUES ($1, $2, $3)
 
         RETURNING ${JOB_COLUMNS}
       `,
-      [input.productLimit, input.categoryLimit],
+      [input.productLimit, input.categoryLimit, status],
     );
 
     if (job === null) {
@@ -97,6 +101,24 @@ export class CatalogSyncJobRepository {
     }
 
     return job;
+  }
+
+  async claimQueued(id: string): Promise<CatalogSyncJob | null> {
+    return this.queryJob(
+      `
+        UPDATE knowledge.catalog_sync_jobs
+        SET
+          status = 'running',
+          started_at = CURRENT_TIMESTAMP,
+          updated_at = CURRENT_TIMESTAMP
+
+        WHERE id = $1
+          AND status = 'queued'
+
+        RETURNING ${JOB_COLUMNS}
+      `,
+      [id],
+    );
   }
 
   async findById(id: string): Promise<CatalogSyncJob | null> {

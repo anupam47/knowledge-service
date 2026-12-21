@@ -104,7 +104,7 @@ describe('Catalogue synchronization job repository', () => {
 
     expect(calls[0]?.statement).toContain('INSERT INTO knowledge.catalog_sync_jobs');
 
-    expect(calls[0]?.values).toEqual([20, 10]);
+    expect(calls[0]?.values).toEqual([20, 10, 'running']);
   });
 
   it('rejects invalid or empty job scopes before SQL', async () => {
@@ -140,7 +140,7 @@ describe('Catalogue synchronization job repository', () => {
       categoryLimit: 0,
     });
 
-    expect(calls[0]?.values).toEqual([20, 0]);
+    expect(calls[0]?.values).toEqual([20, 0, 'running']);
   });
 
   it('rejects job creation without a returned row', async () => {
@@ -152,6 +152,42 @@ describe('Catalogue synchronization job repository', () => {
         categoryLimit: 10,
       }),
     ).rejects.toThrow('Catalogue synchronization job could not be created');
+  });
+
+  it('creates a queued asynchronous job', async () => {
+    const { repository, calls } = createFixture(
+      createRow({
+        status: 'queued',
+      }),
+    );
+
+    const job = await repository.create(
+      {
+        productLimit: 20,
+        categoryLimit: 10,
+      },
+      'queued',
+    );
+
+    expect(job.status).toBe('queued');
+    expect(calls[0]?.values).toEqual([20, 10, 'queued']);
+  });
+
+  it('atomically claims a queued job', async () => {
+    const { repository, calls } = createFixture();
+
+    const job = await repository.claimQueued(JOB_ID);
+
+    expect(job?.status).toBe('running');
+    expect(calls[0]?.statement).toContain("status = 'running'");
+    expect(calls[0]?.statement).toContain("AND status = 'queued'");
+    expect(calls[0]?.values).toEqual([JOB_ID]);
+  });
+
+  it('returns null when a job cannot be claimed', async () => {
+    const { repository } = createFixture(null);
+
+    expect(await repository.claimQueued(JOB_ID)).toBeNull();
   });
 
   it('finds a job by identity', async () => {

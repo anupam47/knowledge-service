@@ -9,6 +9,7 @@ import type { AuthValidator } from './shared/middlewares/authenticate.middleware
 import { createApiRouter } from './routes/index.js';
 
 import type { RagService } from './modules/knowledge/rag/rag.service.js';
+import type { CatalogSyncRequestService } from './modules/knowledge/ingestion/catalog-sync-request.service.js';
 
 import { NotFoundError } from './shared/errors/app-error.js';
 import type { DatabaseReadiness } from './shared/health/database-readiness.js';
@@ -33,6 +34,7 @@ export function createApp(
     maxInFlight: env.AUTH_SERVICE_MAX_IN_FLIGHT,
   }),
   ragService?: Pick<RagService, 'answer'>,
+  catalogSyncService?: Pick<CatalogSyncRequestService, 'submit' | 'getById'>,
 ): Express {
   const app = express();
 
@@ -43,7 +45,17 @@ export function createApp(
   app.use(...createSecurityMiddleware(env));
   app.use(express.json({ limit: '100kb' }));
 
-  app.use(createApiRouter(env, runtime, version, databaseReadiness, authValidator, ragService));
+  app.use(
+    createApiRouter(
+      env,
+      runtime,
+      version,
+      databaseReadiness,
+      authValidator,
+      ragService,
+      catalogSyncService,
+    ),
+  );
 
   app.use((_request, _response, next) => {
     next(new NotFoundError());
