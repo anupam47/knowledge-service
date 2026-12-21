@@ -3,6 +3,8 @@ import { config as loadDotEnv } from 'dotenv';
 
 import { createApp } from './app.js';
 
+import { createRagIntegration } from './modules/knowledge/rag/rag.integration.js';
+
 import { EnvironmentError, parseEnv } from './config/env.js';
 import { parsePostgresEnv } from './config/postgres-env.js';
 import { readServiceVersion } from './config/version.js';
@@ -104,7 +106,11 @@ async function bootstrap(): Promise<void> {
 
     logger.info('PostgreSQL startup connectivity verified');
 
-    const httpServer = createServer(createApp(env, runtime, version, logger, readiness));
+    const ragService = createRagIntegration(env, database);
+
+    const httpServer = createServer(
+      createApp(env, runtime, version, logger, readiness, undefined, ragService),
+    );
 
     server = httpServer;
 

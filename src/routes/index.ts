@@ -2,6 +2,9 @@ import { Router } from 'express';
 
 import type { AuthValidator } from '../shared/middlewares/authenticate.middleware.js';
 import { createAuthRouter } from './auth.routes.js';
+import { createRagRouter } from './rag.routes.js';
+
+import type { RagService } from '../modules/knowledge/rag/rag.service.js';
 
 import type { Environment } from '../config/env.js';
 import type { DatabaseReadiness } from '../shared/health/database-readiness.js';
@@ -17,6 +20,7 @@ export function createApiRouter(
   version: string,
   databaseReadiness: DatabaseReadiness,
   authValidator: AuthValidator,
+  ragService?: Pick<RagService, 'answer'>,
 ): Router {
   const router = Router();
 
@@ -27,6 +31,8 @@ export function createApiRouter(
   router.use(createVersionRouter(env, version));
 
   router.use('/api/v1/knowledge/auth', createAuthRouter(authValidator));
+
+  router.use('/api/v1/knowledge', createRagRouter(authValidator, ragService));
 
   return router;
 }

@@ -54,10 +54,20 @@ export class VectorSearchRepository {
           AND e.dimensions = $2
           AND d.is_current = TRUE
           AND s.status = 'active'
+          AND (c.metadata->>'accessScope') = 'authenticated_catalog'
+          AND ($5::text IS NULL OR s.entity_type = $5::text)
+          AND ($6::text IS NULL OR s.external_id = $6::text)
         ORDER BY cosine_distance ASC, c.id ASC
         LIMIT $4
       `,
-      [input.profile.id, input.profile.dimensions, vector, limit],
+      [
+        input.profile.id,
+        input.profile.dimensions,
+        vector,
+        limit,
+        input.filters?.entityType ?? null,
+        input.filters?.externalId ?? null,
+      ],
     );
 
     return result.rows.map(toVectorSearchResult);
