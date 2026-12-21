@@ -110,12 +110,7 @@ async function bootstrap(): Promise<void> {
 
     const ragService = createRagIntegration(env, database);
 
-    const catalogSyncService = createCatalogSyncRequestIntegration(
-      env,
-      postgresEnv,
-      database,
-      logger,
-    );
+    const catalogSyncService = createCatalogSyncRequestIntegration(env, postgresEnv, database);
 
     const httpServer = createServer(
       createApp(

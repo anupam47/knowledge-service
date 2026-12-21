@@ -1,10 +1,27 @@
+import { DeadLetterRepository } from './modules/knowledge/events/dead-letter.repository.js';
+
+import { processCatalogDelivery } from './modules/knowledge/events/catalog-delivery.service.js';
+
+import { CatalogRetryRepository } from './modules/knowledge/events/catalog-retry.repository.js';
+
+import { CatalogEventOutcomeService } from './modules/knowledge/events/catalog-event-outcome.service.js';
+
+import { decodeCatalogSnapshot } from './modules/knowledge/snapshots/catalog-snapshot.decoder.js';
+
 import confluent from '@confluentinc/kafka-javascript';
 
 import { parseEnv } from './config/env.js';
 import { parsePostgresEnv } from './config/postgres-env.js';
 import { parseEmbeddingEnv } from './config/embedding-env.js';
 
-import { createPostgresDatabase } from './integrations/postgres/postgres.database.js';
+import { PostgresDatabase } from './integrations/postgres/postgres.database.js';
+
+import { createPostgresPool } from './integrations/postgres/postgres.pool.js';
+
+import {
+  withPostgresJobSession,
+  type PostgresJobSession,
+} from './integrations/postgres/postgres-job-session.js';
 import { createBackgroundCatalogIntegration } from './integrations/taans/catalog.integration.js';
 import { LocalSnapshotStorage } from './integrations/storage/local-snapshot-storage.js';
 import { GeminiEmbeddingProvider } from './integrations/embeddings/gemini-embedding.provider.js';
@@ -13,11 +30,16 @@ import { CatalogSyncService } from './modules/knowledge/ingestion/catalog-sync.s
 
 import { CATALOG_INGESTION_TOPIC } from './modules/knowledge/ingestion/catalog-sync.event.js';
 
-import { handleCatalogSyncMessage } from './modules/knowledge/ingestion/catalog-sync-message.handler.js';
+import {
+  handleCatalogSyncMessage,
+  parseCatalogSyncMessage,
+} from './modules/knowledge/ingestion/catalog-sync-message.handler.js';
 
 import { assertManualCatalogSyncAccess } from './modules/knowledge/ingestion/manual-catalog-sync.config.js';
 
 import { CatalogSyncJobRepository } from './modules/knowledge/jobs/catalog-sync-job.repository.js';
+
+import { ProcessedEventRepository } from './modules/knowledge/events/processed-event.repository.js';
 
 import { CatalogSnapshotRepository } from './modules/knowledge/snapshots/catalog-snapshot.repository.js';
 import { CatalogSnapshotService } from './modules/knowledge/snapshots/catalog-snapshot.service.js';
@@ -62,7 +84,9 @@ async function main(): Promise<void> {
     },
   });
 
-  const database = createPostgresDatabase(postgres, logger);
+  const pool = createPostgresPool(postgres, logger);
+
+  const database = new PostgresDatabase(pool);
 
   let connected = false;
   let stopping = false;
@@ -121,43 +145,66 @@ async function main(): Promise<void> {
       );
     }
 
-    const jobs = new CatalogSyncJobRepository(database);
+    const deadLetters = new DeadLetterRepository(database);
 
-    const documents = new DocumentRepository(database);
+    const provider = new GeminiEmbeddingProvider(embeddingEnv);
 
-    const chunks = new ChunkPersistenceService(database);
+    const storage = new LocalSnapshotStorage('.knowledge-snapshots');
 
-    const embeddings = new DocumentEmbeddingService(
-      database,
-      new GeminiEmbeddingProvider(embeddingEnv),
-    );
+    function createSyncService(session: PostgresJobSession): CatalogSyncService {
+      const retries = new CatalogRetryRepository(session);
 
-    const snapshots = new CatalogSnapshotService(
-      new LocalSnapshotStorage('.knowledge-snapshots'),
-      new CatalogSnapshotRepository(database),
-    );
+      const documents = new DocumentRepository(session);
 
-    const service = new CatalogSyncService(
-      database,
-      {
-        scanProducts: () => pagination.scanProducts(),
-        getCategories: () => client.getCategories(),
-      },
-      snapshots,
-      async (documentId) => {
-        const document = await documents.findById(documentId);
+      const chunks = new ChunkPersistenceService(session);
 
-        if (document === null) {
-          throw new AppError('CATALOG_SYNC_STATE_CONFLICT', 409, 'Knowledge document not found');
-        }
+      const embeddings = new DocumentEmbeddingService(session, provider);
 
-        if (!document.isCurrent) {
-          await chunks.persist(documentId);
-        }
+      const snapshots = new CatalogSnapshotService(storage, new CatalogSnapshotRepository(session));
 
-        await embeddings.indexDocument(documentId);
-      },
-    );
+      return new CatalogSyncService(
+        session,
+        {
+          scanProducts: () => pagination.scanProducts(),
+          getCategories: () => client.getCategories(),
+        },
+        snapshots,
+
+        async (documentId) => {
+          const document = await documents.findById(documentId);
+
+          if (document === null) {
+            throw new AppError('CATALOG_SYNC_STATE_CONFLICT', 409, 'Knowledge document not found');
+          }
+
+          if (!document.isCurrent) {
+            await chunks.persist(documentId);
+          }
+
+          await embeddings.indexDocument(documentId);
+        },
+
+        async (jobId) => {
+          const snapshotJobId = await retries.findSnapshotJobId(jobId);
+
+          if (snapshotJobId === null) {
+            return null;
+          }
+
+          const snapshot = await snapshots.readVerified(snapshotJobId);
+
+          if (snapshot === null) {
+            throw new AppError(
+              'CATALOG_SNAPSHOT_MISSING',
+              500,
+              'Required retry snapshot is unavailable',
+            );
+          }
+
+          return decodeCatalogSnapshot(snapshot.bytes, snapshotJobId);
+        },
+      );
+    }
 
     if (stopping) {
       return;
@@ -188,15 +235,75 @@ async function main(): Promise<void> {
         }
 
         try {
-          const job = await handleCatalogSyncMessage(message.key, message.value, jobs, service);
+          const delivery = {
+            consumerGroup: CONSUMER_GROUP,
+            topic,
+            partition,
+            offset: message.offset,
+          };
 
-          await consumer.commitOffsets([
-            {
-              topic,
-              partition,
-              offset: (BigInt(message.offset) + 1n).toString(),
+          const handled = await processCatalogDelivery(
+            delivery,
+
+            () => {
+              const event = parseCatalogSyncMessage(message.key, message.value);
+
+              return withPostgresJobSession(
+                pool,
+                event.payload.jobId,
+
+                (session) => {
+                  const jobs = new CatalogSyncJobRepository(session);
+
+                  const processed = new ProcessedEventRepository(session);
+
+                  const outcomes = new CatalogEventOutcomeService(session);
+
+                  const service = createSyncService(session);
+
+                  return handleCatalogSyncMessage(
+                    event,
+                    jobs,
+                    service,
+                    processed,
+                    CONSUMER_GROUP,
+
+                    async (currentEvent) => {
+                      const outcome = await outcomes.finalize(currentEvent, delivery);
+
+                      logger.info(
+                        {
+                          eventId: currentEvent.eventId,
+                          jobId: currentEvent.payload.jobId,
+                          ...outcome,
+                        },
+                        'Catalogue event outcome persisted',
+                      );
+                    },
+                  );
+                },
+              );
             },
-          ]);
+
+            deadLetters,
+
+            () =>
+              consumer.commitOffsets([
+                {
+                  topic,
+                  partition,
+                  offset: (BigInt(message.offset) + 1n).toString(),
+                },
+              ]),
+          );
+
+          if (handled.status === 'malformed') {
+            logger.warn(delivery, 'Malformed catalogue event dead-lettered and offset committed');
+
+            return;
+          }
+
+          const job = handled.result;
 
           logger.info(
             {

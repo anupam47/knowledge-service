@@ -210,6 +210,28 @@ export class CatalogSyncJobRepository {
     );
   }
 
+  async finishInterrupted(jobId: string, eventId: string): Promise<CatalogSyncJob | null> {
+    const result = await this.executor.query(
+      `
+        SELECT 1
+        FROM knowledge.event_outbox
+        WHERE event_id = $1
+          AND job_id = $2
+      `,
+      [eventId, jobId],
+    );
+
+    if (result.rowCount !== 1) {
+      throw new AppError(
+        'CATALOG_SYNC_STATE_CONFLICT',
+        409,
+        'Interrupted job event identity could not be verified',
+      );
+    }
+
+    return this.finish(jobId, 'CATALOG_SYNC_WORKER_INTERRUPTED');
+  }
+
   async finish(id: string, failureCode: string | null = null): Promise<CatalogSyncJob | null> {
     if (failureCode !== null && !/^[A-Z][A-Z0-9_]{0,63}$/u.test(failureCode)) {
       throw new AppError(

@@ -1,3 +1,7 @@
+import { parseCatalogSyncMessage } from '../../src/modules/knowledge/ingestion/catalog-sync-message.handler.js';
+
+import type { ProcessedEventRepository } from '../../src/modules/knowledge/events/processed-event.repository.js';
+import { EventOutboxRepository } from '../../src/modules/knowledge/events/event-outbox.repository.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PostgresDatabase } from '../../src/integrations/postgres/postgres.database.js';
@@ -776,8 +780,30 @@ describe('Catalogue Kafka message handler', () => {
 
     const runClaimedJob = vi.fn<CatalogSyncService['runClaimedJob']>().mockResolvedValue(completed);
 
-    const jobs = { claimQueued, findById };
+    const finishInterrupted = vi
+      .fn<CatalogSyncJobRepository['finishInterrupted']>()
+      .mockResolvedValue({
+        ...completed,
+        status: 'failed',
+        failureCode: 'CATALOG_SYNC_WORKER_INTERRUPTED',
+      });
+
+    const jobs = {
+      claimQueued,
+      findById,
+      finishInterrupted,
+    };
     const service = { runClaimedJob };
+
+    const findJobId = vi.fn<ProcessedEventRepository['findJobId']>().mockResolvedValue(null);
+
+    const finalize = vi
+      .fn<(event: CatalogSyncRequestedEvent) => Promise<void>>()
+      .mockResolvedValue(undefined);
+
+    const processed = { findJobId };
+
+    const consumerGroup = 'knowledge.ingestion.worker.v1';
 
     const key = Buffer.from(event.aggregateKey);
     const value = Buffer.from(JSON.stringify(event));
@@ -788,11 +814,25 @@ describe('Catalogue Kafka message handler', () => {
       claimQueued,
       findById,
       runClaimedJob,
+      finishInterrupted,
+      event,
+      findJobId,
+      finalize,
+      processed,
+      consumerGroup,
       jobs,
       service,
       key,
       value,
-      execute: () => handleCatalogSyncMessage(key, value, jobs, service),
+      execute: () =>
+        handleCatalogSyncMessage(
+          parseCatalogSyncMessage(key, value),
+          jobs,
+          service,
+          processed,
+          consumerGroup,
+          finalize,
+        ),
     };
   }
 
@@ -804,6 +844,8 @@ describe('Catalogue Kafka message handler', () => {
     expect(fixture.claimQueued).toHaveBeenCalledWith(JOB_ID);
     expect(fixture.runClaimedJob).toHaveBeenCalledWith(fixture.claimed);
     expect(fixture.findById).not.toHaveBeenCalled();
+
+    expect(fixture.finalize).toHaveBeenCalledWith(fixture.event);
   });
 
   it.each(['completed', 'partial', 'failed'] as const)(
@@ -822,21 +864,43 @@ describe('Catalogue Kafka message handler', () => {
       const result = await fixture.execute();
 
       expect(result.status).toBe(status);
+
+      expect(fixture.finalize).toHaveBeenCalledWith(fixture.event);
       expect(fixture.runClaimedJob).not.toHaveBeenCalled();
     },
   );
 
-  it('rejects an already running job without executing it', async () => {
+  it('recovers interrupted jobs under exclusive ownership', async () => {
     const fixture = createMessageFixture();
 
     fixture.claimQueued.mockResolvedValue(null);
     fixture.findById.mockResolvedValue(fixture.claimed);
 
+    const result = await fixture.execute();
+
+    expect(result.status).toBe('failed');
+
+    expect(result.failureCode).toBe('CATALOG_SYNC_WORKER_INTERRUPTED');
+
+    expect(fixture.finishInterrupted).toHaveBeenCalledWith(JOB_ID, fixture.event.eventId);
+
+    expect(fixture.runClaimedJob).not.toHaveBeenCalled();
+
+    expect(fixture.finalize).toHaveBeenCalledWith(fixture.event);
+  });
+
+  it('does not acknowledge rejected interruption recovery', async () => {
+    const fixture = createMessageFixture();
+
+    fixture.claimQueued.mockResolvedValue(null);
+    fixture.findById.mockResolvedValue(fixture.claimed);
+    fixture.finishInterrupted.mockResolvedValue(null);
+
     await expect(fixture.execute()).rejects.toMatchObject({
       code: 'CATALOG_SYNC_STATE_CONFLICT',
     });
 
-    expect(fixture.runClaimedJob).not.toHaveBeenCalled();
+    expect(fixture.finalize).not.toHaveBeenCalled();
   });
 
   it('rejects an unknown job', async () => {
@@ -852,33 +916,24 @@ describe('Catalogue Kafka message handler', () => {
     expect(fixture.runClaimedJob).not.toHaveBeenCalled();
   });
 
-  it('rejects invalid message content before database access', async () => {
+  it('rejects invalid message content before database access', () => {
     const fixture = createMessageFixture();
 
     for (const value of [null, Buffer.from('invalid JSON'), Buffer.alloc(4097)]) {
-      await expect(
-        handleCatalogSyncMessage(fixture.key, value, fixture.jobs, fixture.service),
-      ).rejects.toMatchObject({
-        code: 'CATALOG_EVENT_INVALID',
-      });
+      expect(() => parseCatalogSyncMessage(fixture.key, value)).toThrow(
+        'Invalid catalogue synchronization message',
+      );
     }
 
     expect(fixture.claimQueued).not.toHaveBeenCalled();
   });
 
-  it('rejects an incorrect Kafka message key', async () => {
+  it('rejects an incorrect Kafka message key', () => {
     const fixture = createMessageFixture();
 
-    await expect(
-      handleCatalogSyncMessage(
-        Buffer.from('incorrect-key'),
-        fixture.value,
-        fixture.jobs,
-        fixture.service,
-      ),
-    ).rejects.toMatchObject({
-      code: 'CATALOG_EVENT_INVALID',
-    });
+    expect(() => parseCatalogSyncMessage(Buffer.from('incorrect-key'), fixture.value)).toThrow(
+      'Invalid catalogue synchronization message',
+    );
 
     expect(fixture.claimQueued).not.toHaveBeenCalled();
   });
@@ -889,6 +944,55 @@ describe('Catalogue Kafka message handler', () => {
     fixture.runClaimedJob.mockRejectedValue(new Error('Synthetic processing failure'));
 
     await expect(fixture.execute()).rejects.toThrow('Synthetic processing failure');
+
+    expect(fixture.finalize).not.toHaveBeenCalled();
+  });
+
+  it('skips processing for a durably recorded event', async () => {
+    const fixture = createMessageFixture();
+
+    fixture.findJobId.mockResolvedValue(JOB_ID);
+
+    expect(await fixture.execute()).toEqual(fixture.completed);
+
+    expect(fixture.claimQueued).not.toHaveBeenCalled();
+    expect(fixture.runClaimedJob).not.toHaveBeenCalled();
+    expect(fixture.finalize).not.toHaveBeenCalled();
+  });
+
+  it('rejects an event identity associated with another job', async () => {
+    const fixture = createMessageFixture();
+
+    fixture.findJobId.mockResolvedValue('99999999-9999-4999-8999-999999999999');
+
+    await expect(fixture.execute()).rejects.toMatchObject({
+      code: 'CATALOG_EVENT_INVALID',
+    });
+
+    expect(fixture.claimQueued).not.toHaveBeenCalled();
+    expect(fixture.runClaimedJob).not.toHaveBeenCalled();
+  });
+
+  it('rejects completion when atomic outcome persistence fails', async () => {
+    const fixture = createMessageFixture();
+
+    fixture.finalize.mockRejectedValue(new Error('Processed event persistence failed'));
+
+    await expect(fixture.execute()).rejects.toThrow('Processed event persistence failed');
+
+    expect(fixture.runClaimedJob).toHaveBeenCalledOnce();
+  });
+
+  it('does not record a nonterminal job as processed', async () => {
+    const fixture = createMessageFixture();
+
+    fixture.runClaimedJob.mockResolvedValue(fixture.claimed);
+
+    await expect(fixture.execute()).rejects.toMatchObject({
+      code: 'CATALOG_SYNC_STATE_CONFLICT',
+    });
+
+    expect(fixture.finalize).not.toHaveBeenCalled();
   });
 });
 
@@ -901,23 +1005,41 @@ describe('Asynchronous catalogue sync requests', () => {
       categoryLimit: 3,
     };
 
-    const create = vi.fn<CatalogSyncJobRepository['create']>().mockResolvedValue(job);
+    const create = vi.spyOn(CatalogSyncJobRepository.prototype, 'create').mockResolvedValue(job);
 
-    const findById = vi.fn<CatalogSyncJobRepository['findById']>().mockResolvedValue(job);
+    const findById = vi
+      .spyOn(CatalogSyncJobRepository.prototype, 'findById')
+      .mockResolvedValue(job);
 
-    const publish = vi
-      .fn<(event: CatalogSyncRequestedEvent) => Promise<void>>()
+    const enqueue = vi
+      .spyOn(EventOutboxRepository.prototype, 'enqueue')
       .mockResolvedValue(undefined);
 
-    const service = new CatalogSyncRequestService({ create, findById }, publish);
+    const executor: PostgresQueryExecutor = {
+      query: () => Promise.reject(new Error('Unexpected database query')),
+    };
 
-    return { job, create, findById, publish, service };
+    const startTransaction = vi.fn<() => void>();
+
+    const database: Pick<PostgresDatabase, 'query' | 'withTransaction'> = {
+      ...executor,
+      withTransaction: (work) => {
+        startTransaction();
+
+        return work(executor);
+      },
+    };
+
+    const service = new CatalogSyncRequestService(database);
+
+    return { job, create, findById, enqueue, startTransaction, service };
   }
 
-  it('creates a queued job before publishing its event', async () => {
+  it('creates a queued job and outbox event in one transaction', async () => {
     const fixture = createRequestFixture();
 
-    fixture.publish.mockImplementation((event) => {
+    fixture.enqueue.mockImplementation((event: CatalogSyncRequestedEvent) => {
+      expect(fixture.startTransaction).toHaveBeenCalledOnce();
       expect(fixture.create).toHaveBeenCalledWith({ productLimit: 5, categoryLimit: 3 }, 'queued');
 
       expect(event.eventType).toBe('catalog.sync.requested');
@@ -929,7 +1051,7 @@ describe('Asynchronous catalogue sync requests', () => {
 
     expect(await fixture.service.submit({}, 'request-123')).toEqual(fixture.job);
 
-    expect(fixture.publish).toHaveBeenCalledOnce();
+    expect(fixture.enqueue).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -946,28 +1068,25 @@ describe('Asynchronous catalogue sync requests', () => {
     });
 
     expect(fixture.create).not.toHaveBeenCalled();
-    expect(fixture.publish).not.toHaveBeenCalled();
+    expect(fixture.enqueue).not.toHaveBeenCalled();
   });
 
-  it('does not publish when database job creation fails', async () => {
+  it('does not enqueue when database job creation fails', async () => {
     const fixture = createRequestFixture();
 
     fixture.create.mockRejectedValue(new Error('Database unavailable'));
 
     await expect(fixture.service.submit({}, 'request-123')).rejects.toThrow('Database unavailable');
 
-    expect(fixture.publish).not.toHaveBeenCalled();
+    expect(fixture.enqueue).not.toHaveBeenCalled();
   });
 
-  it('does not report successful submission when publishing fails', async () => {
+  it('does not report successful submission when outbox persistence fails', async () => {
     const fixture = createRequestFixture();
 
-    fixture.publish.mockRejectedValue(new Error('Broker unavailable'));
+    fixture.enqueue.mockRejectedValue(new Error('Outbox unavailable'));
 
-    await expect(fixture.service.submit({}, 'request-123')).rejects.toMatchObject({
-      code: 'CATALOG_SYNC_PUBLISH_FAILED',
-      statusCode: 503,
-    });
+    await expect(fixture.service.submit({}, 'request-123')).rejects.toThrow('Outbox unavailable');
 
     expect(fixture.create).toHaveBeenCalledOnce();
   });

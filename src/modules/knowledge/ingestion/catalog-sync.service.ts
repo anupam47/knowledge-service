@@ -1,3 +1,7 @@
+import type { NormalizedCatalogDocument } from './catalog-document.types.js';
+
+import type { decodeCatalogSnapshot } from '../snapshots/catalog-snapshot.decoder.js';
+
 import type { PostgresDatabase } from '../../../integrations/postgres/postgres.database.js';
 
 import type { CatalogScanResult } from '../../../integrations/taans/catalog-pagination.js';
@@ -10,6 +14,8 @@ import type {
 } from '../../../integrations/taans/catalog.types.js';
 
 import { AppError } from '../../../shared/errors/app-error.js';
+
+import { isRetryableCatalogFailure } from '../events/catalog-retry.policy.js';
 
 import { CatalogSyncJobRepository } from '../jobs/catalog-sync-job.repository.js';
 
@@ -58,12 +64,18 @@ function safeFailureCode(error: unknown, stage: SyncStage): string {
   }
 
   if (error instanceof AppError) {
+    if (isRetryableCatalogFailure(error.code)) {
+      return error.code;
+    }
+
     switch (error.code) {
-      case 'CATALOG_RATE_LIMITED':
       case 'CATALOG_SCAN_LIMIT_EXCEEDED':
       case 'CATALOG_SCAN_INCONSISTENT':
-      case 'CATALOG_SCAN_TIMEOUT':
       case 'CATALOG_SYNC_STATE_CONFLICT':
+      case 'CATALOG_ACCESS_DENIED':
+      case 'EMBEDDING_PROVIDER_AUTH_FAILED':
+      case 'EMBEDDING_PROVIDER_INVALID_RESPONSE':
+      case 'EMBEDDING_INPUT_TOO_LARGE':
         return error.code;
     }
   }
@@ -96,6 +108,10 @@ export class CatalogSyncService {
     private readonly snapshots: Pick<CatalogSnapshotService, 'capture'>,
 
     private readonly indexDocument?: (documentId: string) => Promise<void>,
+
+    private readonly loadRetrySnapshot?: (
+      jobId: string,
+    ) => Promise<ReturnType<typeof decodeCatalogSnapshot> | null>,
   ) {
     this.jobs = new CatalogSyncJobRepository(database);
   }
@@ -135,7 +151,10 @@ export class CatalogSyncService {
     };
   }
 
-  private async ingestRecord(jobId: string, entity: CatalogEntityDto): Promise<void> {
+  private async ingestRecord(
+    jobId: string,
+    entity: CatalogEntityDto | NormalizedCatalogDocument,
+  ): Promise<void> {
     let result: CatalogIngestionResult;
 
     try {
@@ -148,7 +167,10 @@ export class CatalogSyncService {
 
         const jobs = new CatalogSyncJobRepository(transaction);
 
-        const result = await ingestion.ingest(entity);
+        const result =
+          'source' in entity
+            ? await ingestion.ingestNormalized(entity)
+            : await ingestion.ingest(entity);
 
         // Source/document writes and job progress
         // must commit or roll back together.
@@ -210,32 +232,52 @@ export class CatalogSyncService {
     let failureCode: string | null = null;
 
     try {
-      // Complete the required catalogue discovery before
-      // beginning any document ingestion.
-      const selection = await this.selectCatalogue(input);
-
-      requireTransition(
-        await this.jobs.setSelection(job.id, {
-          productCount: selection.products.length,
-          categoryCount: selection.categories.length,
-        }),
-      );
-
-      // Persist a normalized snapshot before ingesting any record.
       stage = 'snapshot';
 
-      await this.snapshots.capture(job.id, [...selection.categories, ...selection.products]);
+      const recovered = this.loadRetrySnapshot ? await this.loadRetrySnapshot(job.id) : null;
 
-      stage = 'processing';
+      if (recovered !== null) {
+        requireTransition(
+          await this.jobs.setSelection(job.id, {
+            productCount: recovered.productCount,
+            categoryCount: recovered.categoryCount,
+          }),
+        );
 
-      // Sequential processing deliberately bounds
-      // database and application resource usage.
-      for (const category of selection.categories) {
-        await this.ingestRecord(job.id, category);
-      }
+        stage = 'processing';
 
-      for (const product of selection.products) {
-        await this.ingestRecord(job.id, product);
+        for (const document of recovered.documents) {
+          await this.ingestRecord(job.id, document);
+        }
+
+        for (let index = 0; index < recovered.rejectedCount; index += 1) {
+          requireTransition(await this.jobs.recordOutcome(job.id, 'failed'));
+        }
+      } else {
+        stage = 'discovery';
+
+        const selection = await this.selectCatalogue(input);
+
+        requireTransition(
+          await this.jobs.setSelection(job.id, {
+            productCount: selection.products.length,
+            categoryCount: selection.categories.length,
+          }),
+        );
+
+        stage = 'snapshot';
+
+        await this.snapshots.capture(job.id, [...selection.categories, ...selection.products]);
+
+        stage = 'processing';
+
+        for (const category of selection.categories) {
+          await this.ingestRecord(job.id, category);
+        }
+
+        for (const product of selection.products) {
+          await this.ingestRecord(job.id, product);
+        }
       }
     } catch (error: unknown) {
       failureCode = safeFailureCode(error, stage);
