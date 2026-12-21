@@ -1,3 +1,4 @@
+import { requireAuthContext } from '../shared/authorization/auth-context.js';
 import { randomUUID } from 'node:crypto';
 
 import { Router } from 'express';
@@ -23,7 +24,7 @@ function disabled(): AppError {
 
 export function createCatalogSyncRouter(
   authValidator: AuthValidator,
-  service?: Pick<CatalogSyncRequestService, 'submit' | 'getById'>,
+  service?: Pick<CatalogSyncRequestService, 'submit' | 'getById' | 'attempts' | 'replay'>,
 ): Router {
   const router = Router();
 
@@ -93,6 +94,49 @@ export function createCatalogSyncRouter(
           success: true,
           data: job,
         });
+      })
+      .catch((error: unknown) => {
+        next(error);
+      });
+  });
+
+  router.get('/jobs/:id/attempts', authenticate, authorize, (request, response, next): void => {
+    if (!service) {
+      next(disabled());
+      return;
+    }
+    const id = request.params.id;
+    if (typeof id !== 'string') {
+      next(new AppError('CATALOG_SYNC_INVALID_JOB_ID', 400, 'Invalid job identifier'));
+      return;
+    }
+    void service
+      .attempts(id)
+      .then((attempts) => {
+        response.setHeader('Cache-Control', 'no-store');
+        response.status(200).json({ success: true, data: attempts });
+      })
+      .catch((error: unknown) => {
+        next(error);
+      });
+  });
+
+  router.post('/jobs/:id/replay', authenticate, authorize, (request, response, next): void => {
+    if (!service) {
+      next(disabled());
+      return;
+    }
+    const actor = requireAuthContext(request);
+    const id = request.params.id;
+    if (typeof id !== 'string') {
+      next(new AppError('CATALOG_SYNC_INVALID_JOB_ID', 400, 'Invalid job identifier'));
+      return;
+    }
+    void service
+      .replay(id, actor.userId, randomUUID())
+      .then((job) => {
+        response.setHeader('Cache-Control', 'no-store');
+        response.status(202).json({ success: true, data: { jobId: job.id, status: job.status } });
       })
       .catch((error: unknown) => {
         next(error);

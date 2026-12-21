@@ -25,7 +25,9 @@
     "chunks:process": "node --env-file=.env.development --import tsx scripts/process-document-chunks.ts",
     "test:document-embedding-persistence": "node --env-file=.env.development --import tsx scripts/verify-document-embedding-persistence.ts",
     "worker:dev": "node --env-file=.env.development --env-file=.env.embeddings.development --import tsx src/worker.ts",
-    "worker:start": "node dist/worker.js"
+    "worker:start": "node dist/worker.js",
+    "publisher:dev": "node --env-file=.env.development --import tsx src/outbox-publisher.ts",
+    "publisher:start": "node dist/outbox-publisher.js"
   },
   "keywords": [],
   "author": "",

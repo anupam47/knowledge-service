@@ -34,7 +34,10 @@ export function createApp(
     maxInFlight: env.AUTH_SERVICE_MAX_IN_FLIGHT,
   }),
   ragService?: Pick<RagService, 'answer'>,
-  catalogSyncService?: Pick<CatalogSyncRequestService, 'submit' | 'getById'>,
+  catalogSyncService?: Pick<
+    CatalogSyncRequestService,
+    'submit' | 'getById' | 'attempts' | 'replay'
+  >,
 ): Express {
   const app = express();
 

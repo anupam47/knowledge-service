@@ -12,6 +12,8 @@ import type { KnowledgeDocument } from '../documents/document.types.js';
 
 import { normalizeCatalogDocument } from './catalog-document.normalizer.js';
 
+import type { NormalizedCatalogDocument } from './catalog-document.types.js';
+
 import type { CatalogIngestionOutcome, CatalogIngestionResult } from './catalog-ingestion.types.js';
 
 type TransactionDatabase = Pick<PostgresDatabase, 'withTransaction'>;
@@ -37,6 +39,10 @@ export class CatalogIngestionService {
     // to reduce database lock duration.
     const normalized = normalizeCatalogDocument(entity);
 
+    return this.ingestNormalized(normalized);
+  }
+
+  async ingestNormalized(normalized: NormalizedCatalogDocument): Promise<CatalogIngestionResult> {
     const input = normalized.source;
 
     if (input.sourceUpdatedAt === null) {

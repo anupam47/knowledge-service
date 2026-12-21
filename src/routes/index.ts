@@ -24,7 +24,10 @@ export function createApiRouter(
   databaseReadiness: DatabaseReadiness,
   authValidator: AuthValidator,
   ragService?: Pick<RagService, 'answer'>,
-  catalogSyncService?: Pick<CatalogSyncRequestService, 'submit' | 'getById'>,
+  catalogSyncService?: Pick<
+    CatalogSyncRequestService,
+    'submit' | 'getById' | 'attempts' | 'replay'
+  >,
 ): Router {
   const router = Router();
 
