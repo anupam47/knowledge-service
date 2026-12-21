@@ -22,7 +22,8 @@
     "test:catalog-jobs": "node --env-file=.env.development --import tsx scripts/verify-catalog-sync-jobs.ts",
     "test:catalog-sync": "node --env-file=.env.development --import tsx scripts/verify-catalog-sync.ts",
     "test:chunk-persistence": "node --env-file=.env.development --import tsx scripts/verify-chunk-persistence.ts",
-    "chunks:process": "node --env-file=.env.development --import tsx scripts/process-document-chunks.ts"
+    "chunks:process": "node --env-file=.env.development --import tsx scripts/process-document-chunks.ts",
+    "test:document-embedding-persistence": "node --env-file=.env.development --import tsx scripts/verify-document-embedding-persistence.ts"
   },
   "keywords": [],
   "author": "",
