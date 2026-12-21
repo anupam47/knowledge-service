@@ -5,6 +5,8 @@ import { createApp } from './app.js';
 
 import { createRagIntegration } from './modules/knowledge/rag/rag.integration.js';
 
+import { createCatalogSyncRequestIntegration } from './modules/knowledge/ingestion/catalog-sync-request.integration.js';
+
 import { EnvironmentError, parseEnv } from './config/env.js';
 import { parsePostgresEnv } from './config/postgres-env.js';
 import { readServiceVersion } from './config/version.js';
@@ -108,8 +110,24 @@ async function bootstrap(): Promise<void> {
 
     const ragService = createRagIntegration(env, database);
 
+    const catalogSyncService = createCatalogSyncRequestIntegration(
+      env,
+      postgresEnv,
+      database,
+      logger,
+    );
+
     const httpServer = createServer(
-      createApp(env, runtime, version, logger, readiness, undefined, ragService),
+      createApp(
+        env,
+        runtime,
+        version,
+        logger,
+        readiness,
+        undefined,
+        ragService,
+        catalogSyncService,
+      ),
     );
 
     server = httpServer;

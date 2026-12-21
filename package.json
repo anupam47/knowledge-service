@@ -23,7 +23,9 @@
     "test:catalog-sync": "node --env-file=.env.development --import tsx scripts/verify-catalog-sync.ts",
     "test:chunk-persistence": "node --env-file=.env.development --import tsx scripts/verify-chunk-persistence.ts",
     "chunks:process": "node --env-file=.env.development --import tsx scripts/process-document-chunks.ts",
-    "test:document-embedding-persistence": "node --env-file=.env.development --import tsx scripts/verify-document-embedding-persistence.ts"
+    "test:document-embedding-persistence": "node --env-file=.env.development --import tsx scripts/verify-document-embedding-persistence.ts",
+    "worker:dev": "node --env-file=.env.development --env-file=.env.embeddings.development --import tsx src/worker.ts",
+    "worker:start": "node dist/worker.js"
   },
   "keywords": [],
   "author": "",
@@ -35,6 +37,7 @@
   },
   "private": true,
   "dependencies": {
+    "@confluentinc/kafka-javascript": "1.11.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",

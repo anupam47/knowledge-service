@@ -1,6 +1,6 @@
 import type { CatalogIngestionOutcome } from '../ingestion/catalog-ingestion.types.js';
 
-export type CatalogSyncJobStatus = 'running' | 'completed' | 'partial' | 'failed';
+export type CatalogSyncJobStatus = 'queued' | 'running' | 'completed' | 'partial' | 'failed';
 
 export type CatalogSyncRecordOutcome = CatalogIngestionOutcome | 'failed';
 
